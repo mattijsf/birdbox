@@ -40,16 +40,16 @@
 // --- CONFIGURATION BLOCK ---
 
 // Input debounce and action threshold timer (milliseconds)
-const unsigned long COOLDOWN_MS = 60000; 
+const unsigned long COOLDOWN_MS = 5000; 
 
 // WDT hardware prescaler interval (Valid discrete parameters: 250, 500, 1000, 2000)
 const uint16_t WDT_INTERVAL_MS = 500;    
 
 // Output amplitude limit
-const uint8_t VOLUME = 30;
+const uint8_t VOLUME = 20;
 
 // Analog absolute delta required to trigger playback (Range: 0 - 1023)
-const int LIGHT_SPIKE_THRESHOLD = 25;
+const int LIGHT_SPIKE_THRESHOLD = 4;
 
 // ---------------------------
 
