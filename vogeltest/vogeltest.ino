@@ -33,6 +33,7 @@ const uint16_t COOLDOWN_CYCLES = (COOLDOWN_MS < WDT_INTERVAL_MS) ? 1 : (COOLDOWN
 )
 
 int baselineLight = 0;
+long baselineAccumulator = 0;
 volatile bool watchdogTriggered = false;
 
 SoftwareSerial mySerial(RX_PIN, TX_PIN);
@@ -42,9 +43,14 @@ ISR(WDT_vect) {
 }
 
 void setupWatchdog() {
+  // cli() (Clear Interrupts) pauzeert tijdelijk alle achtergrondprocessen.
+  // Dit is cruciaal: de onderstaande WDTCR-instellingen MOETEN binnen 4 kloktikken 
+  // worden weggeschreven. Als een interrupt dit onderbreekt, loopt de chip vast.
+  cli();
   MCUSR &= ~(1 << WDRF);
   WDTCR |= (1 << WDCE) | (1 << WDE);
   WDTCR = (1 << WDIE) | WDT_PRESCALER_MASK;
+  // sei() (Set Interrupts) zet alle achtergrondprocessen weer netjes aan.
   sei();
 }
 
@@ -146,6 +152,7 @@ void setup() {
   
   powerDownAudioSystem();
   baselineLight = getStableLight();
+  baselineAccumulator = (long)baselineLight * EMA_WEIGHT;
   
   setupWatchdog();
 }
@@ -156,13 +163,20 @@ void loop() {
     
     delay(5);
     
+    // 1. Meet de huidige lichtwaarde (een gemiddelde van 8 snelle metingen om kleine ruis te elimineren)
     int currentLight = getStableLight();
+    
+    // 2. Bereken de drempelwaarde om te bepalen wat we als "beweging" zien.
+    // Dit is een vaste basis (5) plus een beetje extra speling als de ruimte al erg fel verlicht is.
     int dynamicThreshold = LIGHT_SPIKE_THRESHOLD + (baselineLight / 64);
     
+    // 3. Eerste check: is er een afwijking (licht-piek of schaduw-daling) groter dan de drempel?
     if (abs(currentLight - baselineLight) > dynamicThreshold) {
       
+      // 4. Verificatiestap: We meten snel nog een keer om een eenmalige elektrische storings-glitch uit te sluiten.
       int verifyLight = getStableLight();
       
+      // 5. Als ook de tweede meting aantoont dat het licht veranderd is, weten we zeker dat het beweging was!
       if (abs(verifyLight - baselineLight) > dynamicThreshold) {
         
         powerUpAudioSystem();
@@ -177,6 +191,7 @@ void loop() {
         
         delay(5);
         baselineLight = getStableLight(); 
+        baselineAccumulator = (long)baselineLight * EMA_WEIGHT;
         
         watchdogTriggered = false;
         enterDeepSleep();
@@ -184,7 +199,11 @@ void loop() {
       }
     }
     
-    baselineLight = ((long)baselineLight * (EMA_WEIGHT - 1) + currentLight) / EMA_WEIGHT;
+    // 6. Als er geen beweging was (of we zijn klaar met afspelen), werken we het "basislicht" heel langzaam bij.
+    // We gebruiken een "spaarpot" (baselineAccumulator) om kleine restwaardes op te slaan. Hierdoor kan het basislicht
+    // zich wél naadloos aanpassen aan een langzaam veranderende zonsondergang, zonder stuk te lopen op afrondingsfouten.
+    baselineAccumulator = baselineAccumulator - baselineLight + currentLight;
+    baselineLight = baselineAccumulator / EMA_WEIGHT;
   }
   
   watchdogTriggered = false;
