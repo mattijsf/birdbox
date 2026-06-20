@@ -85,7 +85,7 @@
 // ------------------------- DFPlayer constants ------------------------------
 #define DF_CMD_SET_VOLUME      0x06
 #define DF_CMD_PLAY_FOLDER     0x0F
-#define DF_VOLUME              5     // 0..30
+#define DF_VOLUME              20     // 0..30
 #define DF_FOLDER              1      // files live in /01 on the SD card
 #define DF_NUM_TRACKS          10     // 001.mp3 .. 010.mp3
 #define DF_BOOT_MS             1000   // chip boot time before it accepts commands
@@ -229,7 +229,9 @@ static void playRandomTrack() {
   delay(DF_BOOT_MS);                       // let the module boot
 
   dfSendCommand(DF_CMD_SET_VOLUME, 0x00, DF_VOLUME);
-  delay(100);                              // let the volume setting register
+  delay(200);                              // let the volume setting register
+  dfSendCommand(DF_CMD_SET_VOLUME, 0x00, DF_VOLUME);
+  delay(200);
 
   uint8_t track = (uint8_t)(nextRandom() % DF_NUM_TRACKS) + 1;  // 1..10
   dfSendCommand(DF_CMD_PLAY_FOLDER, DF_FOLDER, track);
