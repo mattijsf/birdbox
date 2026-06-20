@@ -8,19 +8,19 @@
 #define SENSOR_PIN A3 
 #define POWER_CONTROL_PIN 4 
 
-const uint8_t VOLUME = 30;
+const uint8_t VOLUME = 20;
 const unsigned long BOOT_DELAY_MS = 1000;
-const int LIGHT_SPIKE_THRESHOLD = 25;
+const int LIGHT_SPIKE_THRESHOLD = 5;
 const unsigned long COOLDOWN_MS = 1000;
 
-const uint16_t WDT_INTERVAL_MS = 500;    
+const uint16_t WDT_INTERVAL_MS = 1000;    
 const uint8_t EMA_WEIGHT = 64; 
 
 const uint8_t CMD_SET_VOLUME = 0x06;
 const uint8_t CMD_PLAY_FOLDER = 0x0F;
 
 const uint8_t TARGET_FOLDER = 1;
-const uint16_t FOLDER_TRACKS = 12; 
+const uint16_t FOLDER_TRACKS = 10; 
 
 const uint16_t COOLDOWN_CYCLES = (COOLDOWN_MS < WDT_INTERVAL_MS) ? 1 : (COOLDOWN_MS / WDT_INTERVAL_MS);
 
@@ -157,7 +157,7 @@ void loop() {
     delay(5);
     
     int currentLight = getStableLight();
-    int dynamicThreshold = LIGHT_SPIKE_THRESHOLD + (baselineLight / 32);
+    int dynamicThreshold = LIGHT_SPIKE_THRESHOLD + (baselineLight / 64);
     
     if (abs(currentLight - baselineLight) > dynamicThreshold) {
       
