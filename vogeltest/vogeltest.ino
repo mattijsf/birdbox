@@ -10,11 +10,10 @@
 
 const uint8_t VOLUME = 20;
 const unsigned long BOOT_DELAY_MS = 1000;
-const int LIGHT_SPIKE_THRESHOLD = 5;
-const unsigned long COOLDOWN_MS = 1000;
+const unsigned long COOLDOWN_MS = 10000;
 
 const uint16_t WDT_INTERVAL_MS = 1000;    
-const uint8_t EMA_WEIGHT = 64; 
+const uint8_t EMA_WEIGHT = 32; 
 
 const uint8_t CMD_SET_VOLUME = 0x06;
 const uint8_t CMD_PLAY_FOLDER = 0x0F;
@@ -34,6 +33,8 @@ const uint16_t COOLDOWN_CYCLES = (COOLDOWN_MS < WDT_INTERVAL_MS) ? 1 : (COOLDOWN
 
 int baselineLight = 0;
 long baselineAccumulator = 0;
+int8_t cusumPos = 0;
+int8_t cusumNeg = 0;
 volatile bool watchdogTriggered = false;
 
 SoftwareSerial mySerial(RX_PIN, TX_PIN);
@@ -76,12 +77,6 @@ void enterDeepSleep() {
   ADCSRA |= (1 << ADEN);  
 }
 
-void executeDeepSleepCooldown() {
-  for (int i = 0; i < COOLDOWN_CYCLES; i++) {
-    watchdogTriggered = false;
-    enterDeepSleep();
-  }
-}
 
 void sendCommand(uint8_t command, uint16_t dat) {
   uint8_t cmd[10] = {0x7E, 0xFF, 0x06, command, 0x00, (uint8_t)(dat >> 8), (uint8_t)(dat & 0xFF), 0x00, 0x00, 0xEF};
@@ -135,11 +130,11 @@ void waitForTrackEnd() {
 int getStableLight() {
   long total = 0;
   analogRead(SENSOR_PIN); 
-  for (int i = 0; i < 8; i++) {
+  for (int i = 0; i < 4; i++) {
     total += analogRead(SENSOR_PIN);
-    delay(2); 
+    delay(1); 
   }
-  return total / 8;
+  return total / 4;
 }
 
 void setup() {
@@ -153,6 +148,8 @@ void setup() {
   powerDownAudioSystem();
   baselineLight = getStableLight();
   baselineAccumulator = (long)baselineLight * EMA_WEIGHT;
+  cusumPos = 0;
+  cusumNeg = 0;
   
   setupWatchdog();
 }
@@ -163,45 +160,78 @@ void loop() {
     
     delay(5);
     
-    // 1. Meet de huidige lichtwaarde (een gemiddelde van 8 snelle metingen om kleine ruis te elimineren)
+    // 1. Meet de huidige lichtwaarde (gemiddelde van 4 snelle metingen om ADC-ruis te dempen).
     int currentLight = getStableLight();
     
-    // 2. Bereken de drempelwaarde om te bepalen wat we als "beweging" zien.
-    // Dit is een vaste basis (5) plus een beetje extra speling als de ruimte al erg fel verlicht is.
-    int dynamicThreshold = LIGHT_SPIKE_THRESHOLD + (baselineLight / 64);
+    // 2. CUSUM (Cumulative Sum) bewegingsdetectie.
+    //    In plaats van één drempelwaarde vergelijken we de optelsom van kleine afwijkingen.
+    //    Dit vangt zowel plotselinge als geleidelijke veranderingen, terwijl losse ruis-spikes
+    //    worden gefilterd doordat de "allowance" ze absorbeert.
     
-    // 3. Eerste check: is er een afwijking (licht-piek of schaduw-daling) groter dan de drempel?
-    if (abs(currentLight - baselineLight) > dynamicThreshold) {
-      
-      // 4. Verificatiestap: We meten snel nog een keer om een eenmalige elektrische storings-glitch uit te sluiten.
-      int verifyLight = getStableLight();
-      
-      // 5. Als ook de tweede meting aantoont dat het licht veranderd is, weten we zeker dat het beweging was!
-      if (abs(verifyLight - baselineLight) > dynamicThreshold) {
-        
-        powerUpAudioSystem();
-        uint8_t randomTrack = random(1, FOLDER_TRACKS + 1);
-        
-        if (attemptToPlay(TARGET_FOLDER, randomTrack)) {
-          waitForTrackEnd();
-        }
-        powerDownAudioSystem();
-        
-        executeDeepSleepCooldown();
-        
-        delay(5);
-        baselineLight = getStableLight(); 
-        baselineAccumulator = (long)baselineLight * EMA_WEIGHT;
-        
-        watchdogTriggered = false;
-        enterDeepSleep();
-        return;
-      }
+    // Regime-afhankelijke parameters (integer rekenen, geschikt voor ATTiny85):
+    //   - Donker  (0-20):  heel gevoelig, weinig ruis
+    //   - Schemer (20-100): gemiddelde gevoeligheid  
+    //   - Licht   (100+):  proportioneel, hogere ruistolerantie
+    int8_t allowance;
+    int8_t cusumThreshold;
+    
+    if (baselineLight <= 20) {
+      allowance = 1;
+      cusumThreshold = 4;
+    } else if (baselineLight <= 100) {
+      allowance = 2;
+      cusumThreshold = 6;
+    } else {
+      allowance = 1 + (baselineLight / 200);
+      cusumThreshold = 3 + (baselineLight / 50);
     }
     
-    // 6. Als er geen beweging was (of we zijn klaar met afspelen), werken we het "basislicht" heel langzaam bij.
-    // We gebruiken een "spaarpot" (baselineAccumulator) om kleine restwaardes op te slaan. Hierdoor kan het basislicht
-    // zich wél naadloos aanpassen aan een langzaam veranderende zonsondergang, zonder stuk te lopen op afrondingsfouten.
+    // 4. CUSUM update: tel positieve en negatieve afwijkingen apart op.
+    //    De "allowance" is de verwachte ruis — alles daaronder wordt genegeerd.
+    int diff = currentLight - baselineLight;
+    
+    int newPos = cusumPos + diff - allowance;
+    cusumPos = (newPos > 0) ? (int8_t)newPos : 0;
+    
+    int newNeg = cusumNeg - diff - allowance;
+    cusumNeg = (newNeg > 0) ? (int8_t)newNeg : 0;
+    
+    // 5. Trigger als de cumulatieve afwijking de drempel overschrijdt.
+    if (cusumPos >= cusumThreshold || cusumNeg >= cusumThreshold) {
+      
+      // Beweging gedetecteerd! Speel een willekeurig geluid af.
+      powerUpAudioSystem();
+      uint8_t randomTrack = random(1, FOLDER_TRACKS + 1);
+      
+      if (attemptToPlay(TARGET_FOLDER, randomTrack)) {
+        waitForTrackEnd();
+      }
+      powerDownAudioSystem();
+      
+      // Cooldown: slaap COOLDOWN_CYCLES keer via de watchdog.
+      // Gedurende deze tijd (COOLDOWN_MS) wordt er NIET gemeten of gedetecteerd.
+      // Dit voorkomt herhaal-triggers en bespaart maximaal batterij.
+      for (uint16_t i = 0; i < COOLDOWN_CYCLES; i++) {
+        watchdogTriggered = false;
+        enterDeepSleep();
+      }
+      
+      // Na de cooldown: neem een verse baseline zodat het licht-niveau
+      // van ná de beweging (bijv. licht is inmiddels aan) correct wordt overgenomen.
+      delay(5);
+      baselineLight = getStableLight();
+      baselineAccumulator = (long)baselineLight * EMA_WEIGHT;
+      cusumPos = 0;
+      cusumNeg = 0;
+      
+      watchdogTriggered = false;
+      enterDeepSleep();
+      return;
+    }
+    
+    // 6. Geen beweging: werk het basislicht langzaam bij via EMA (Exponential Moving Average).
+    //    De accumulator bewaart fractie-resten zodat het basislicht zich naadloos aanpast
+    //    aan langzame veranderingen (zonsondergang, licht dimmen) zonder afrondingsfouten.
     baselineAccumulator = baselineAccumulator - baselineLight + currentLight;
     baselineLight = baselineAccumulator / EMA_WEIGHT;
   }
