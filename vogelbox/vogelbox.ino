@@ -84,6 +84,7 @@
 
 // ------------------------- DFPlayer constants ------------------------------
 #define DF_CMD_SET_VOLUME      0x06
+#define DF_CMD_SLEEP           0x0A
 #define DF_CMD_PLAY_FOLDER     0x0F
 #define DF_VOLUME              20     // 0..30
 #define DF_FOLDER              1      // files live in /01 on the SD card
@@ -248,10 +249,24 @@ static void playRandomTrack() {
     // spin until the track ends
   }
 
-  // Wacht nog even zodat de versterker netjes kan afronden zonder 'pop'-geluid
-  delay(500);
+  // Zet het volume zacht en zet de versterker in standby om de "pop" 
+  // van het hard afkappen van de aarde (low-side switching) te voorkomen.
+  dfSendCommand(DF_CMD_SET_VOLUME, 0x00, 0x00);
+  delay(100);
+  dfSendCommand(DF_CMD_SLEEP, 0x00, 0x00);
+  delay(400);
 
   dfSerial.end();
+  
+  // Essentiële anti-pop truc: UART pinnen parkeren!
+  // Als we deze pinnen (met name TX die standaard HIGH is) niet eerst neutraal
+  // maken, zoekt de DFPlayer daar zijn aarde/voeding zodra we de MOSFET uitzetten.
+  // Dit zorgt voor kortsluitachtige stroompjes ("parasitic power") die een pop veroorzaken.
+  pinMode(PIN_TX, INPUT);
+  digitalWrite(PIN_TX, LOW);
+  pinMode(PIN_RX, INPUT);
+  digitalWrite(PIN_RX, LOW);
+  
   digitalWrite(PIN_POWER_CONTROL, LOW);    // MOSFET off -> kill DFPlayer draw
 }
 
