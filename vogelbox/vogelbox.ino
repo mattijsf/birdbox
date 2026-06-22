@@ -248,6 +248,9 @@ static void playRandomTrack() {
     // spin until the track ends
   }
 
+  // Wacht nog even zodat de versterker netjes kan afronden zonder 'pop'-geluid
+  delay(500);
+
   dfSerial.end();
   digitalWrite(PIN_POWER_CONTROL, LOW);    // MOSFET off -> kill DFPlayer draw
 }
