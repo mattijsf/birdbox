@@ -87,7 +87,7 @@
 #define DF_CMD_SET_VOLUME      0x06
 #define DF_CMD_SLEEP           0x0A
 #define DF_CMD_PLAY_FOLDER     0x0F
-#define DF_VOLUME              18     // 0..30
+#define DF_VOLUME              17     // 0..30
 #define DF_FOLDER              1      // files live in /01 on the SD card
 #define DF_NUM_TRACKS          10     // 001.mp3 .. 010.mp3
 #define DF_BOOT_MS             1000   // chip boot time before it accepts commands
@@ -383,6 +383,11 @@ void setup() {
   // Play one track at power-on: confirms battery, DFPlayer, SD card and
   // speaker are all alive the moment the box is switched on.
   playRandomTrack();
+
+  // Re-seed the baseline: whoever switched the box on has walked away during
+  // the ~30 s startup track, and the light level they influenced at boot is
+  // stale now. Without this, their departure could fire a bonus play.
+  baselineQ = readLight() << BASE_FRAC;
 }
 
 // ---------------------------------------------------------------------------
