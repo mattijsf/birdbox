@@ -58,7 +58,6 @@
 #include <avr/sleep.h>
 #include <avr/wdt.h>
 #include <avr/interrupt.h>
-#include <util/delay.h>
 
 // ------------------------- Pin map (ATTiny85) ------------------------------
 // Pin 0 is unused: the DFPlayer's TX line is not wired up, so nothing is ever
@@ -199,24 +198,45 @@ static uint16_t nextRandom() {
 // TX-only bit-banged UART, 9600 8N1, on PIN_TX (PB1). The DFPlayer's TX line
 // is not wired up, so SoftwareSerial's RX pin and pin-change-interrupt
 // machinery would be dead weight; this replaces the whole library.
-// One bit lasts 1e6/9600 us; the direct-port loop adds ~8 cycles per bit,
-// which is subtracted so the frame stays inside UART timing tolerance.
+//
+// The bit loop is inline assembly (AVR305 style) so every instruction path is
+// cycle-counted exactly. At 1 MHz one bit is only ~104 CPU cycles, and the
+// earlier compiler-generated loop had enough overhead slack to drift the
+// frame out of UART tolerance, silently deafening the DFPlayer.
+// Fixed cost per bit is 10 cycles: 5 (branch-balanced port set) + 2 (shift) +
+// 1 (ldi) + 3 (bit-loop tail) - 1 (delay loop exits one cycle early).
+// The 3-cycle delay loop pads each bit out to TX_BIT_CYCLES.
 // ---------------------------------------------------------------------------
-#define TX_BIT_US ((1000000.0 / 9600.0) - (8.0 * 1000000.0 / F_CPU))
+#define TX_BIT_CYCLES   (F_CPU / 9600UL)                 // 104 at 1 MHz
+#define TX_DELAY_COUNT  ((TX_BIT_CYCLES - 10UL) / 3UL)   // 3-cycle-loop iterations
+#if TX_DELAY_COUNT < 1 || TX_DELAY_COUNT > 255
+#error "TX_DELAY_COUNT out of range for this F_CPU / 9600 baud"
+#endif
 
 static void uartWriteByte(uint8_t b) {
+  uint16_t frame = ((uint16_t)b << 1) | 0x200;   // start(0), 8 data LSB-first, stop(1)
+  uint8_t bitcnt = 10;
+  uint8_t dtmp;
   uint8_t oldSREG = SREG;
   cli();                                 // keep bit timing jitter-free
-  PORTB &= ~_BV(PB1);                    // start bit
-  _delay_us(TX_BIT_US);
-  for (uint8_t i = 0; i < 8; i++) {      // data bits, LSB first
-    if (b & 1) PORTB |=  _BV(PB1);
-    else       PORTB &= ~_BV(PB1);
-    b >>= 1;
-    _delay_us(TX_BIT_US);
-  }
-  PORTB |= _BV(PB1);                     // stop bit
-  _delay_us(TX_BIT_US);
+  asm volatile(
+    "1:"                          "\n\t"
+    "sbrc %A[frame], 0"           "\n\t"  // both bit values cost 5 cycles:
+    "sbi  %[port], %[pbit]"       "\n\t"  //  1: sbrc(1) sbi(2) sbrs(2, skips cbi)
+    "sbrs %A[frame], 0"           "\n\t"  //  0: sbrc(2, skips sbi) sbrs(1) cbi(2)
+    "cbi  %[port], %[pbit]"       "\n\t"
+    "lsr  %B[frame]"              "\n\t"  // shift next bit into place (2)
+    "ror  %A[frame]"              "\n\t"
+    "ldi  %[dtmp], %[dcount]"     "\n\t"  // pad delay: 1 + 3*n - 1
+    "2:"                          "\n\t"
+    "dec  %[dtmp]"                "\n\t"
+    "brne 2b"                     "\n\t"
+    "dec  %[bits]"                "\n\t"  // next bit (3; 2 on last)
+    "brne 1b"                     "\n\t"
+    : [frame] "+r" (frame), [bits] "+r" (bitcnt), [dtmp] "=&d" (dtmp)
+    : [port] "I" (_SFR_IO_ADDR(PORTB)), [pbit] "I" (PB1),
+      [dcount] "M" (TX_DELAY_COUNT)
+  );
   SREG = oldSREG;
 }
 
