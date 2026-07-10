@@ -95,7 +95,10 @@
 #define DF_NUM_TRACKS          10     // 001.mp3 .. 010.mp3
 #define DF_BOOT_MS             1000   // chip boot time before it accepts commands
                                       // (must be >=~1s or SET_VOLUME is dropped)
-#define DF_PLAY_START_MS       1000   // max wait for BUSY to drop after PLAY
+#define DF_PLAY_START_MS       3000   // max wait for BUSY to drop after PLAY
+                                      // (generous: slow SD seeks can push the
+                                      // start past 1 s; normal starts exit at
+                                      // ~150 ms so this costs nothing)
 #define DF_PLAY_MAX_MS         70000UL// safety cap on a single track (longest is ~65s)
 
 // ---------------------------------------------------------------------------
