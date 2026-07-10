@@ -380,9 +380,9 @@ void setup() {
   // Analog comparator is on by default and never used; ~50 uA saved while awake.
   ACSR |= bit(ACD);
 
-  // Seed the baseline with the current ambient level so we start armed and
-  // calm (no spurious trigger on the very first sample). readLight() also
-  // stirs the PRNG; nextRandom() guards the zero state.
+  // First light reading: stirs the PRNG so the startup track choice varies
+  // (nextRandom() guards the zero state). The baseline seeded here is only a
+  // placeholder — the authoritative seed happens after the startup track.
   baselineQ = readLight() << BASE_FRAC;
 
   setupWatchdog();
