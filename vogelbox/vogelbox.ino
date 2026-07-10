@@ -171,6 +171,9 @@ static int16_t readLight() {
   int16_t a = analogRead(PIN_SENSOR);
   int16_t b = analogRead(PIN_SENSOR);
   int16_t c = analogRead(PIN_SENSOR);
+  // Stir all three raw samples into the PRNG (the median below would filter
+  // out exactly the LSB noise that makes good entropy).
+  rngState ^= (uint16_t)a ^ ((uint16_t)b << 5) ^ ((uint16_t)c << 10);
   return median3(a, b, c);
 }
 
@@ -180,6 +183,7 @@ static int16_t readLight() {
 // ---------------------------------------------------------------------------
 static uint16_t nextRandom() {
   uint16_t x = rngState;
+  if (x == 0) x = 0xA53C;  // xorshift is stuck forever on 0; re-seed
   x ^= x << 7;
   x ^= x >> 9;
   x ^= x << 8;
@@ -234,7 +238,18 @@ static void playRandomTrack() {
   dfSendCommand(DF_CMD_SET_VOLUME, 0x00, DF_VOLUME);
   delay(200);
 
-  uint8_t track = (uint8_t)(nextRandom() % DF_NUM_TRACKS) + 1;  // 1..10
+  // Extra entropy: millis() only counts awake time, so its value at a trigger
+  // depends on past track lengths and busy-wait timing.
+  rngState ^= (uint16_t)millis();
+
+  // Pick 1..DF_NUM_TRACKS, rerolling an immediate repeat of the last track.
+  static uint8_t lastTrack = 0;
+  uint8_t track;
+  do {
+    track = (uint8_t)(nextRandom() % DF_NUM_TRACKS) + 1;
+  } while (DF_NUM_TRACKS > 1 && track == lastTrack);
+  lastTrack = track;
+
   dfSendCommand(DF_CMD_PLAY_FOLDER, DF_FOLDER, track);
 
   // Wait for BUSY to go LOW (playback actually started).
@@ -249,7 +264,7 @@ static void playRandomTrack() {
     // spin until the track ends
   }
 
-  // Zet het volume zacht en zet de versterker in standby om de "pop" 
+  // Zet het volume zacht en zet de versterker in standby om de "pop"
   // van het hard afkappen van de aarde (low-side switching) te voorkomen.
   dfSendCommand(DF_CMD_SET_VOLUME, 0x00, 0x00);
   delay(100);
@@ -300,8 +315,7 @@ void loop() {
   }
   wdtTripped = false;
 
-  int16_t light = readLight();
-  rngState ^= (uint16_t)light;             // keep stirring the PRNG
+  int16_t light = readLight();             // also stirs the PRNG
 
   // During cooldown we only keep the baseline current; no detection.
   if (cooldownLeft > 0) {
