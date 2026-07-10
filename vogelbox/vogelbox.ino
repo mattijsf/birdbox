@@ -379,6 +379,10 @@ void setup() {
   baselineQ = readLight() << BASE_FRAC;
 
   setupWatchdog();
+
+  // Play one track at power-on: confirms battery, DFPlayer, SD card and
+  // speaker are all alive the moment the box is switched on.
+  playRandomTrack();
 }
 
 // ---------------------------------------------------------------------------
