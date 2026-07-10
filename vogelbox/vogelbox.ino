@@ -55,14 +55,16 @@
  * ---------------------------------------------------------------------------
  */
 
-#include <SoftwareSerial.h>
 #include <avr/sleep.h>
 #include <avr/wdt.h>
 #include <avr/interrupt.h>
+#include <util/delay.h>
 
 // ------------------------- Pin map (ATTiny85) ------------------------------
-#define PIN_RX            0    // DFPlayer TX -> MCU
-#define PIN_TX            1    // MCU -> DFPlayer RX
+// Pin 0 is unused: the DFPlayer's TX line is not wired up, so nothing is ever
+// received and no RX pin is needed.
+#define PIN_UNUSED        0
+#define PIN_TX            1    // MCU -> DFPlayer RX (= PB1)
 #define PIN_BUSY          2    // DFPlayer BUSY: LOW = playing, HIGH = idle
 #define PIN_SENSOR        A3   // LDR divider
 #define PIN_POWER_CONTROL 4    // MOSFET gate: HIGH = DFPlayer powered, LOW = off
@@ -95,8 +97,6 @@
 #define DF_PLAY_MAX_MS         70000UL// safety cap on a single track (longest is ~65s)
 
 // ---------------------------------------------------------------------------
-SoftwareSerial dfSerial(PIN_RX, PIN_TX);
-
 static int16_t  baselineQ;            // ambient light * 2^BASE_FRAC
 static uint16_t cooldownLeft = 0;     // remaining cooldown wakes
 static uint16_t rngState = 0xA53C;    // PRNG state (re-seeded from the sensor)
@@ -142,11 +142,9 @@ static void setupWatchdog() {
 // so nothing leaks current into the (powered-down) DFPlayer.
 // ---------------------------------------------------------------------------
 static void enterSleep() {
-  // Park the serial lines high-impedance so the off DFPlayer is not back-fed.
+  // Park the TX line high-impedance so the off DFPlayer is not back-fed.
   pinMode(PIN_TX, INPUT);
-  pinMode(PIN_RX, INPUT);
   digitalWrite(PIN_TX, LOW);
-  digitalWrite(PIN_RX, LOW);
 
   ADCSRA &= ~bit(ADEN);                // ADC off -> big sleep-current saving
   set_sleep_mode(SLEEP_MODE_PWR_DOWN);
@@ -192,6 +190,31 @@ static uint16_t nextRandom() {
 }
 
 // ---------------------------------------------------------------------------
+// TX-only bit-banged UART, 9600 8N1, on PIN_TX (PB1). The DFPlayer's TX line
+// is not wired up, so SoftwareSerial's RX pin and pin-change-interrupt
+// machinery would be dead weight; this replaces the whole library.
+// One bit lasts 1e6/9600 us; the direct-port loop adds ~8 cycles per bit,
+// which is subtracted so the frame stays inside UART timing tolerance.
+// ---------------------------------------------------------------------------
+#define TX_BIT_US ((1000000.0 / 9600.0) - (8.0 * 1000000.0 / F_CPU))
+
+static void uartWriteByte(uint8_t b) {
+  uint8_t oldSREG = SREG;
+  cli();                                 // keep bit timing jitter-free
+  PORTB &= ~_BV(PB1);                    // start bit
+  _delay_us(TX_BIT_US);
+  for (uint8_t i = 0; i < 8; i++) {      // data bits, LSB first
+    if (b & 1) PORTB |=  _BV(PB1);
+    else       PORTB &= ~_BV(PB1);
+    b >>= 1;
+    _delay_us(TX_BIT_US);
+  }
+  PORTB |= _BV(PB1);                     // stop bit
+  _delay_us(TX_BIT_US);
+  SREG = oldSREG;
+}
+
+// ---------------------------------------------------------------------------
 // DFPlayer 10-byte command frame.
 // ---------------------------------------------------------------------------
 static void dfSendCommand(uint8_t cmd, uint8_t dataHigh, uint8_t dataLow) {
@@ -215,7 +238,7 @@ static void dfSendCommand(uint8_t cmd, uint8_t dataHigh, uint8_t dataLow) {
   frame[9] = 0xEF;
 
   for (uint8_t i = 0; i < 10; i++) {
-    dfSerial.write(frame[i]);
+    uartWriteByte(frame[i]);
   }
 }
 
@@ -225,10 +248,10 @@ static void dfSendCommand(uint8_t cmd, uint8_t dataHigh, uint8_t dataLow) {
 // it runs rarely, so it does not hurt the average battery budget.
 // ---------------------------------------------------------------------------
 static void playRandomTrack() {
-  // Bring the serial pins back as real I/O for the duration of the playback.
+  // Bring TX back as a driven output at the UART idle level (high) for the
+  // duration of the playback.
+  digitalWrite(PIN_TX, HIGH);
   pinMode(PIN_TX, OUTPUT);
-  pinMode(PIN_RX, INPUT);
-  dfSerial.begin(9600);
 
   digitalWrite(PIN_POWER_CONTROL, HIGH);   // MOSFET on -> DFPlayer powered
   delay(DF_BOOT_MS);                       // let the module boot
@@ -271,17 +294,14 @@ static void playRandomTrack() {
   dfSendCommand(DF_CMD_SLEEP, 0x00, 0x00);
   delay(400);
 
-  dfSerial.end();
-  
-  // Essentiële anti-pop truc: UART pinnen parkeren!
-  // Als we deze pinnen (met name TX die standaard HIGH is) niet eerst neutraal
-  // maken, zoekt de DFPlayer daar zijn aarde/voeding zodra we de MOSFET uitzetten.
-  // Dit zorgt voor kortsluitachtige stroompjes ("parasitic power") die een pop veroorzaken.
+  // Essentiële anti-pop truc: UART TX-pin parkeren!
+  // Als we deze pin (die standaard HIGH is) niet eerst neutraal maken, zoekt
+  // de DFPlayer daar zijn aarde/voeding zodra we de MOSFET uitzetten. Dit
+  // zorgt voor kortsluitachtige stroompjes ("parasitic power") die een pop
+  // veroorzaken.
   pinMode(PIN_TX, INPUT);
   digitalWrite(PIN_TX, LOW);
-  pinMode(PIN_RX, INPUT);
-  digitalWrite(PIN_RX, LOW);
-  
+
   digitalWrite(PIN_POWER_CONTROL, LOW);    // MOSFET off -> kill DFPlayer draw
 }
 
@@ -297,6 +317,11 @@ void setup() {
   digitalWrite(PIN_POWER_CONTROL, LOW);    // DFPlayer off at boot
   pinMode(PIN_BUSY, INPUT);
   pinMode(PIN_SENSOR, INPUT);
+
+  // Nothing is connected to pin 0; drive it low so it cannot float and burn
+  // sleep current as a drifting input.
+  pinMode(PIN_UNUSED, OUTPUT);
+  digitalWrite(PIN_UNUSED, LOW);
 
   // Seed the baseline with the current ambient level so we start armed and
   // calm (no spurious trigger on the very first sample).
