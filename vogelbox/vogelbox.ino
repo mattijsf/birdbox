@@ -34,8 +34,9 @@
  *      Symmetric, so it catches both shadows (dips) and reflections (spikes).
  *
  *   3. RE-ANCHOR + COOLDOWN
- *      On a trigger the baseline is snapped to the current reading and the box
- *      sleeps through COOLDOWN_MS. This is what stops the big sustained shift
+ *      On a trigger the baseline is snapped to a fresh reading and the box
+ *      stays deaf until MIN_QUIET_MS has passed since playback started
+ *      (playback time itself counts). This is what stops the big sustained shift
  *      of "walk in and switch the light on" from re-firing over and over: the
  *      first sample of the transition fires once, the baseline jumps to the
  *      new lit level, and by the time the cooldown ends the room is the new
@@ -73,9 +74,11 @@
 // battery/detection sweet spot.
 #define WDT_INTERVAL_MS   1000
 
-// Ignore detections for this long after a play (deep-sleep cooldown).
-// 10000 for bench testing; ~60000 in production.
-#define COOLDOWN_MS       60000UL
+// Minimum quiet budget per trigger, measured from the start of playback.
+// Playback time counts toward it; any shortfall is served as post-playback
+// cooldown. A 60 s track re-arms the box the moment it ends; a 30 s track
+// holds off another 30 s; a failed (instant) playback waits the full budget.
+#define MIN_QUIET_MS      60000UL
 
 // ------------------------- Detection constants -----------------------------
 #define MIN_DELTA         4    // smallest ADC swing that can ever be "motion"
@@ -101,9 +104,6 @@ static uint16_t cooldownLeft = 0;     // remaining cooldown wakes
 static uint16_t rngState = 0xA53C;    // PRNG state (re-seeded from the sensor)
 
 volatile bool wdtTripped = false;
-
-// Number of WDT wakes that make up one cooldown period.
-#define COOLDOWN_WAKES ((uint16_t)(COOLDOWN_MS / WDT_INTERVAL_MS))
 
 // ---------------------------------------------------------------------------
 // Watchdog: wake-only (interrupt) mode, no system reset.
@@ -293,10 +293,12 @@ static void idleWaitBusy(uint8_t level, unsigned long timeoutMs) {
 
 // ---------------------------------------------------------------------------
 // Power up the DFPlayer, play one random track, wait for it to finish, then
-// cut its power again. This is the only code path that uses long delays, and
-// it runs rarely, so it does not hurt the average battery budget.
+// cut its power again. Returns how long the track actually played (ms), so
+// the caller can charge it against the MIN_QUIET_MS budget. This is the only
+// code path that uses long delays, and it runs rarely, so it does not hurt
+// the average battery budget.
 // ---------------------------------------------------------------------------
-static void playRandomTrack() {
+static unsigned long playRandomTrack() {
   // Bring TX back as a driven output at the UART idle level (high) for the
   // duration of the playback.
   digitalWrite(PIN_TX, HIGH);
@@ -325,9 +327,12 @@ static void playRandomTrack() {
   dfSendCommand(DF_CMD_PLAY_FOLDER, DF_FOLDER, track);
 
   // Wait for BUSY to go LOW (playback actually started), then for it to
-  // return HIGH (track finished), with a hard safety cap.
+  // return HIGH (track finished), with a hard safety cap. millis() keeps
+  // running through the idle waits, so this measures real playback time.
   idleWaitBusy(LOW, DF_PLAY_START_MS);
+  unsigned long playStart = millis();
   idleWaitBusy(HIGH, DF_PLAY_MAX_MS);
+  unsigned long playedMs = millis() - playStart;
 
   // Zet het volume zacht en zet de versterker in standby om de "pop"
   // van het hard afkappen van de aarde (low-side switching) te voorkomen.
@@ -345,6 +350,8 @@ static void playRandomTrack() {
   digitalWrite(PIN_TX, LOW);
 
   digitalWrite(PIN_POWER_CONTROL, LOW);    // MOSFET off -> kill DFPlayer draw
+
+  return playedMs;
 }
 
 // ---------------------------------------------------------------------------
@@ -413,11 +420,14 @@ void loop() {
   int16_t threshold = MIN_DELTA + (baseline >> THRESH_SHIFT);
 
   if (deviation >= threshold) {
-    playRandomTrack();
+    unsigned long playedMs = playRandomTrack();
     // Re-anchor to a fresh reading: ambient light may have changed during the
     // ~minute of playback, and the pre-playback sample is stale by now.
-    baselineQ    = readLight() << BASE_FRAC;
-    cooldownLeft = COOLDOWN_WAKES;         // ignore detections during cooldown
+    baselineQ = readLight() << BASE_FRAC;
+    // Charge the playback against the quiet budget; serve any shortfall as
+    // cooldown wakes. A full-length track means no extra cooldown at all.
+    unsigned long shortfall = (playedMs >= MIN_QUIET_MS) ? 0 : MIN_QUIET_MS - playedMs;
+    cooldownLeft = (uint16_t)(shortfall / WDT_INTERVAL_MS);
   } else {
     updateBaseline(light);                 // absorb slow ambient drift
   }
