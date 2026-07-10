@@ -249,6 +249,29 @@ static void dfSendCommand(uint8_t cmd, uint8_t dataHigh, uint8_t dataLow) {
 }
 
 // ---------------------------------------------------------------------------
+// Wait in SLEEP_MODE_IDLE instead of busy-spinning: the CPU clock gates off
+// but Timer0 keeps running, so millis() still advances and its overflow
+// interrupt (every ~16 ms at the 1 MHz core clock) wakes us to re-check.
+// Cuts awake current roughly in half during the long playback waits.
+// ---------------------------------------------------------------------------
+static void idleDelay(unsigned long ms) {
+  unsigned long t0 = millis();
+  set_sleep_mode(SLEEP_MODE_IDLE);
+  while ((millis() - t0) < ms) {
+    sleep_mode();
+  }
+}
+
+// Idle-wait until BUSY reaches the wanted level, with a timeout.
+static void idleWaitBusy(uint8_t level, unsigned long timeoutMs) {
+  unsigned long t0 = millis();
+  set_sleep_mode(SLEEP_MODE_IDLE);
+  while (digitalRead(PIN_BUSY) != level && (millis() - t0) < timeoutMs) {
+    sleep_mode();
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Power up the DFPlayer, play one random track, wait for it to finish, then
 // cut its power again. This is the only code path that uses long delays, and
 // it runs rarely, so it does not hurt the average battery budget.
@@ -260,12 +283,12 @@ static void playRandomTrack() {
   pinMode(PIN_TX, OUTPUT);
 
   digitalWrite(PIN_POWER_CONTROL, HIGH);   // MOSFET on -> DFPlayer powered
-  delay(DF_BOOT_MS);                       // let the module boot
+  idleDelay(DF_BOOT_MS);                   // let the module boot
 
   dfSendCommand(DF_CMD_SET_VOLUME, 0x00, DF_VOLUME);
-  delay(200);                              // let the volume setting register
+  idleDelay(200);                          // let the volume setting register
   dfSendCommand(DF_CMD_SET_VOLUME, 0x00, DF_VOLUME);
-  delay(200);
+  idleDelay(200);
 
   // Extra entropy: millis() only counts awake time, so its value at a trigger
   // depends on past track lengths and busy-wait timing.
@@ -281,24 +304,17 @@ static void playRandomTrack() {
 
   dfSendCommand(DF_CMD_PLAY_FOLDER, DF_FOLDER, track);
 
-  // Wait for BUSY to go LOW (playback actually started).
-  unsigned long t0 = millis();
-  while (digitalRead(PIN_BUSY) == HIGH && (millis() - t0) < DF_PLAY_START_MS) {
-    // spin briefly
-  }
-
-  // Wait for BUSY to return HIGH (track finished), with a hard safety cap.
-  t0 = millis();
-  while (digitalRead(PIN_BUSY) == LOW && (millis() - t0) < DF_PLAY_MAX_MS) {
-    // spin until the track ends
-  }
+  // Wait for BUSY to go LOW (playback actually started), then for it to
+  // return HIGH (track finished), with a hard safety cap.
+  idleWaitBusy(LOW, DF_PLAY_START_MS);
+  idleWaitBusy(HIGH, DF_PLAY_MAX_MS);
 
   // Zet het volume zacht en zet de versterker in standby om de "pop"
   // van het hard afkappen van de aarde (low-side switching) te voorkomen.
   dfSendCommand(DF_CMD_SET_VOLUME, 0x00, 0x00);
-  delay(100);
+  idleDelay(100);
   dfSendCommand(DF_CMD_SLEEP, 0x00, 0x00);
-  delay(400);
+  idleDelay(400);
 
   // Essentiële anti-pop truc: UART TX-pin parkeren!
   // Als we deze pin (die standaard HIGH is) niet eerst neutraal maken, zoekt
@@ -369,7 +385,9 @@ void loop() {
 
   if (deviation >= threshold) {
     playRandomTrack();
-    baselineQ    = light << BASE_FRAC;     // re-anchor to the new ambient level
+    // Re-anchor to a fresh reading: ambient light may have changed during the
+    // ~minute of playback, and the pre-playback sample is stale by now.
+    baselineQ    = readLight() << BASE_FRAC;
     cooldownLeft = COOLDOWN_WAKES;         // ignore detections during cooldown
   } else {
     updateBaseline(light);                 // absorb slow ambient drift
