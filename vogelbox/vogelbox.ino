@@ -149,6 +149,12 @@ static void enterSleep() {
   ADCSRA &= ~bit(ADEN);                // ADC off -> big sleep-current saving
   set_sleep_mode(SLEEP_MODE_PWR_DOWN);
   sleep_enable();
+#ifdef sleep_bod_disable
+  // If the brown-out detector fuse is enabled it burns ~20 uA through every
+  // sleep; disable it for this sleep cycle (timed sequence: sei + sleep_cpu
+  // must follow immediately).
+  sleep_bod_disable();
+#endif
   sei();
   sleep_cpu();                         // <-- sleeps here; WDT_vect wakes it
   sleep_disable();
@@ -323,11 +329,18 @@ void setup() {
   pinMode(PIN_UNUSED, OUTPUT);
   digitalWrite(PIN_UNUSED, LOW);
 
+  // The LDR divider parks the sensor pin at mid-rail, which makes its digital
+  // input buffer draw crowbar current whenever the MCU is awake; disconnect
+  // the digital buffer from that pin (it is only ever read via the ADC).
+  DIDR0 |= bit(ADC3D);
+
+  // Analog comparator is on by default and never used; ~50 uA saved while awake.
+  ACSR |= bit(ACD);
+
   // Seed the baseline with the current ambient level so we start armed and
-  // calm (no spurious trigger on the very first sample).
-  int16_t first = readLight();
-  baselineQ = first << BASE_FRAC;
-  rngState ^= (uint16_t)first | 1;         // never seed to 0
+  // calm (no spurious trigger on the very first sample). readLight() also
+  // stirs the PRNG; nextRandom() guards the zero state.
+  baselineQ = readLight() << BASE_FRAC;
 
   setupWatchdog();
 }
