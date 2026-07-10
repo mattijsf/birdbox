@@ -88,7 +88,7 @@
 #define DF_CMD_SET_VOLUME      0x06
 #define DF_CMD_SLEEP           0x0A
 #define DF_CMD_PLAY_FOLDER     0x0F
-#define DF_VOLUME              20     // 0..30
+#define DF_VOLUME              18     // 0..30
 #define DF_FOLDER              1      // files live in /01 on the SD card
 #define DF_NUM_TRACKS          10     // 001.mp3 .. 010.mp3
 #define DF_BOOT_MS             1000   // chip boot time before it accepts commands
