@@ -87,7 +87,7 @@ derived from `F_CPU`, and the build fails if the clock doesn't fit 9600 baud.
 ## Repository layout
 
 - `vogelbox/`: the firmware that runs in the bird.
-- `vogeltest/`: the earlier prototype sketch (CUSUM detection,
+- `prototype/`: the earlier prototype sketch (CUSUM detection,
   `SoftwareSerial`).
 - `debugger/debugger/`: a sketch that streams light readings as CSV over serial
   at 20 Hz, with a button to mark real movement.

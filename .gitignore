@@ -16,3 +16,9 @@ Icon
 .Trashes
 .VolumeIcon.icns
 .com.apple.timemachine.donotpresent
+### Audio sources (SD card content, kept local)
+*.mp3
+*.aup3
+
+### Original phone photos and videos (contain GPS metadata)
+PXL_*

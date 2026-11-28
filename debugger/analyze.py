@@ -18,7 +18,7 @@ def subsample_to_1s(rows):
 
 def test_cusum_algo(rows):
     """
-    CUSUM-algoritme — identiek aan de logica in vogeltest.ino.
+    CUSUM-algoritme — identiek aan de logica in prototype.ino.
     Simuleert productie-omstandigheden met 1s WDT interval.
     """
     rows = subsample_to_1s(rows)
